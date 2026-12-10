@@ -1,5 +1,5 @@
 import { jakartaToday } from "./snapshots";
-import { fetchSites, fetchUnits, paginate, pickTitle } from "./storeganise";
+import { fetchSites, fetchUnits, fetchUnitTypes, paginate, pickTitle, type StoreganiseUnitType } from "./storeganise";
 
 // Monthly retention cohorts from Storeganise unit rentals: the current month
 // plus the 24 before it, each followed for up to 24 months.
@@ -23,7 +23,7 @@ export type CohortRental = {
 
 // A rental reduced to what the cohort needs. Dates are Jakarta calendar days
 // ("YYYY-MM-DD"); end null = still renting.
-export type Stay = { ownerId: string; siteId: string; start: string; end: string | null };
+export type Stay = { ownerId: string; siteId: string; unitId?: string; start: string; end: string | null };
 
 export type CohortRow = {
   month: string; // "YYYY-MM"
@@ -48,6 +48,14 @@ export type CohortReport = {
   generatedAt: string;
   today: string;
   sites: { id: string; name: string }[];
+  // Unit types found on rented units (grouped by name), for the type filter;
+  // empty when Storeganise's unit-type list couldn't be read.
+  unitTypes: { key: string; name: string }[];
+  // The unit type the tables below are limited to, or null for all types.
+  unitType: string | null;
+  // Retention per unit type, by site key ("all" + site ids) and mode — always
+  // for every type, whatever `unitType` is.
+  typeSummary: Record<string, Record<CohortMode, TypeSummaryRow[]>>;
   // Keyed by site id, plus "all".
   tables: Record<string, Record<CohortMode, CohortTable>>;
   // For the data-quality panel: what Storeganise says is occupied right now,
@@ -57,6 +65,15 @@ export type CohortReport = {
   // The rentals behind `issues`, to look up in Storeganise. No customer
   // names — rental id and unit are enough to find them there.
   flagged: FlaggedRentalRow[];
+};
+
+export type TypeSummaryRow = {
+  key: string;
+  name: string;
+  // Customers/rentals whose first month falls in the cohorts shown.
+  size: number;
+  // The average retention curve at the headline months.
+  points: { offset: number; rate: number; cohorts: number }[];
 };
 
 export type FlaggedRentalRow = {
@@ -198,12 +215,12 @@ export function toStays(rentals: CohortRental[], today: string): { stays: Stay[]
         continue;
       }
       if (end > today) flag("endedFutureEnd", r);
-      stays.push({ ownerId: r.ownerId, siteId: r.siteId, start, end: end > today ? today : end });
+      stays.push({ ownerId: r.ownerId, siteId: r.siteId, unitId: r.unitId, start, end: end > today ? today : end });
       continue;
     }
     if (start > today) flag("occupiedFutureStart", r);
     if (end && end <= today) flag("occupiedPastEnd", r);
-    stays.push({ ownerId: r.ownerId, siteId: r.siteId, start, end: null });
+    stays.push({ ownerId: r.ownerId, siteId: r.siteId, unitId: r.unitId, start, end: null });
   }
   return { stays, issues, flagged };
 }
@@ -239,17 +256,91 @@ function toFlaggedRow(
 const FLAGGED_LIMIT = 500;
 const KIND_ORDER: IssueKind[] = ["occupiedPastEnd", "endedFutureEnd", "occupiedFutureStart", "withoutStartDate", "endedWithoutEndDate"];
 
-export async function getCohortReport(): Promise<CohortReport> {
-  const [occupied, ended, units, sites] = await Promise.all([
+export const NO_TYPE_KEY = "__none__";
+const NO_TYPE_NAME = "Tanpa tipe";
+const SUMMARY_OFFSETS = [1, 3, 6, 12];
+
+// Unit type of a rented unit, by the type's name: types named alike (e.g. one
+// per site) are one group; the site filter separates sites. Uses the unit's
+// type today — a rental doesn't record the type it was rented as.
+export function unitTypeResolver(
+  units: { id: string; typeId?: string }[],
+  unitTypes: StoreganiseUnitType[]
+): (unitId: string | undefined) => { key: string; name: string } {
+  const nameByTypeId = new Map(unitTypes.map((t) => [t.id, pickTitle(t.title, t.name ?? "").trim()]));
+  const typeIdByUnit = new Map(units.map((u) => [u.id, u.typeId]));
+  return (unitId) => {
+    const typeId = unitId ? typeIdByUnit.get(unitId) : undefined;
+    const name = typeId ? nameByTypeId.get(typeId) : undefined;
+    return name ? { key: name, name } : { key: NO_TYPE_KEY, name: NO_TYPE_NAME };
+  };
+}
+
+export function summarizeByType(
+  stays: Stay[],
+  typeOf: (unitId: string | undefined) => { key: string; name: string },
+  mode: CohortMode,
+  today: string
+): TypeSummaryRow[] {
+  const groups = new Map<string, { name: string; stays: Stay[] }>();
+  for (const stay of stays) {
+    const t = typeOf(stay.unitId);
+    const g = groups.get(t.key) ?? { name: t.name, stays: [] };
+    g.stays.push(stay);
+    groups.set(t.key, g);
+  }
+  return Array.from(groups.entries()).map(([key, g]) => {
+    const table = buildCohortTable(g.stays, mode, today);
+    return {
+      key,
+      name: g.name,
+      size: table.rows.reduce((sum, r) => sum + r.size, 0),
+      points: table.curve
+        .filter((c) => SUMMARY_OFFSETS.includes(c.offset))
+        .map((c) => ({ offset: c.offset, rate: c.rate, cohorts: c.cohorts })),
+    };
+  });
+}
+
+export async function getCohortReport(unitTypeKey: string | null = null): Promise<CohortReport> {
+  const [allOccupied, allEnded, units, sites, unitTypes] = await Promise.all([
     paginate<CohortRental>("/v1/admin/unit-rentals?state=occupied"),
     paginate<CohortRental>("/v1/admin/unit-rentals?state=ended"),
     fetchUnits(),
     fetchSites(),
+    // Fails soft: without type names the rest of the page still works.
+    fetchUnitTypes().catch(() => [] as StoreganiseUnitType[]),
   ]);
   const today = jakartaToday();
-  const { stays, issues, flagged } = toStays([...occupied, ...ended], today);
+  const typeOf = unitTypeResolver(units, unitTypes);
+  const typesKnown = unitTypes.length > 0;
 
-  const siteIds = Array.from(new Set(stays.map((s) => s.siteId)));
+  // Every site and type found across all rentals, whatever the filter — so
+  // the dropdowns don't change when a type is picked.
+  const all = toStays([...allOccupied, ...allEnded], today);
+  const siteIds = Array.from(new Set(all.stays.map((s) => s.siteId)));
+  const typeSummary: CohortReport["typeSummary"] = {};
+  const typeNames = new Map<string, string>();
+  if (typesKnown) {
+    for (const key of ["all", ...siteIds]) {
+      const subset = key === "all" ? all.stays : all.stays.filter((s) => s.siteId === key);
+      typeSummary[key] = {
+        customer: summarizeByType(subset, typeOf, "customer", today),
+        unit: summarizeByType(subset, typeOf, "unit", today),
+      };
+    }
+    for (const s of all.stays) {
+      const t = typeOf(s.unitId);
+      typeNames.set(t.key, t.name);
+    }
+  }
+  const unitType = typesKnown && unitTypeKey && typeNames.has(unitTypeKey) ? unitTypeKey : null;
+
+  const inType = (unitId: string | undefined) => unitType === null || typeOf(unitId).key === unitType;
+  const occupied = allOccupied.filter((r) => inType(r.unitId));
+  const ended = allEnded.filter((r) => inType(r.unitId));
+  const { stays, issues, flagged } = unitType === null ? all : toStays([...occupied, ...ended], today);
+
   const nameById = new Map(sites.map((s) => [s.id, pickTitle(s.title, s.code ?? s.id)]));
   const unitNameById = new Map(units.map((u) => [u.id, u.name ?? ""]));
   const tables: CohortReport["tables"] = {};
@@ -259,7 +350,7 @@ export async function getCohortReport(): Promise<CohortReport> {
     tables[key] = { customer: buildCohortTable(subset, "customer", today), unit: buildCohortTable(subset, "unit", today) };
     const occ = key === "all" ? occupied : occupied.filter((r) => r.siteId === key);
     occupiedNow[key] = {
-      units: units.filter((u) => u.state === "occupied" && (key === "all" || u.siteId === key)).length,
+      units: units.filter((u) => u.state === "occupied" && (key === "all" || u.siteId === key) && inType(u.id)).length,
       customers: new Set(occ.map((r) => r.ownerId)).size,
     };
   }
@@ -268,6 +359,11 @@ export async function getCohortReport(): Promise<CohortReport> {
     generatedAt: new Date().toISOString(),
     today,
     sites: siteIds.map((id) => ({ id, name: nameById.get(id) ?? id })).sort((a, b) => a.name.localeCompare(b.name)),
+    unitTypes: Array.from(typeNames.entries())
+      .map(([key, name]) => ({ key, name }))
+      .sort((a, b) => (a.key === NO_TYPE_KEY ? 1 : b.key === NO_TYPE_KEY ? -1 : a.name.localeCompare(b.name))),
+    unitType,
+    typeSummary,
     tables,
     occupiedNow,
     issues,

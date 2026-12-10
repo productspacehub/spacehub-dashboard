@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import Image from "next/image";
 import Link from "next/link";
 import { signOut, useSession } from "next-auth/react";
-import type { CohortMode, CohortReport, CohortTable, CurvePoint, FlaggedRentalRow, IssueKind } from "@/lib/cohort";
+import type { CohortMode, CohortReport, CohortTable, CurvePoint, FlaggedRentalRow, IssueKind, TypeSummaryRow } from "@/lib/cohort";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const monthLabel = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
@@ -239,6 +239,137 @@ function CohortGrid({ table, currentMonth, unitWord }: { table: CohortTable; cur
   );
 }
 
+// Unit types are ranked by month-6 retention; fewer new customers/rentals than
+// this in the cohorts shown is too few to rank.
+const RANK_OFFSET = 6;
+const MIN_TYPE_SIZE = 20;
+
+function TypeRetention({
+  rows,
+  unitWord,
+  selected,
+  onPick,
+}: {
+  rows: TypeSummaryRow[];
+  unitWord: string;
+  selected: string | null;
+  onPick: (key: string | null) => void;
+}) {
+  const at = (r: TypeSummaryRow, k: number) => r.points.find((p) => p.offset === k);
+  const ranked = rows
+    .filter((r) => r.size >= MIN_TYPE_SIZE)
+    .sort((a, b) => (at(b, RANK_OFFSET)?.rate ?? -1) - (at(a, RANK_OFFSET)?.rate ?? -1) || b.size - a.size);
+  const small = rows.filter((r) => r.size < MIN_TYPE_SIZE).sort((a, b) => b.size - a.size);
+  if (rows.length === 0) return <p className="text-sm" style={{ color: "var(--text-muted)" }}>Belum ada sewa di site ini.</p>;
+  return (
+    <>
+      {ranked.length > 0 ? (
+        <div className="overflow-x-auto">
+          <table className="w-full border-separate text-sm tabular-nums" style={{ borderSpacing: "0 2px" }}>
+            <thead>
+              <tr className="text-[11px] font-bold tracking-wide uppercase" style={{ color: "var(--text-muted)" }}>
+                <th className="sticky left-0 z-[1] py-1 pr-3 text-left" style={{ background: "var(--surface-1)" }}>
+                  Tipe unit
+                </th>
+                <th className="hidden px-2 py-1 text-right whitespace-nowrap sm:table-cell">{unitWord === "unit" ? "Sewa baru" : "Pelanggan baru"}</th>
+                {HEADLINE_OFFSETS.map((k) => (
+                  <th key={k} className="px-0.5 py-1 text-center whitespace-nowrap sm:px-1">
+                    <span className="sm:hidden">Bln {k}</span>
+                    <span className="hidden sm:inline">Bln ke-{k}</span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {ranked.map((r) => {
+                const isSelected = selected === r.key;
+                const rowBg = isSelected ? "color-mix(in srgb, var(--series-1) 16%, var(--surface-1))" : "var(--surface-1)";
+                return (
+                  <tr
+                    key={r.key}
+                    onClick={() => onPick(isSelected ? null : r.key)}
+                    className="cursor-pointer"
+                    style={{ background: rowBg }}
+                    title={isSelected ? "Klik lagi untuk kembali ke semua tipe" : "Lihat cohort lengkap tipe ini"}
+                  >
+                    <td
+                      className="sticky left-0 z-[1] max-w-[7.5rem] truncate py-1.5 pr-3 font-medium sm:max-w-[16rem]"
+                      style={{ background: rowBg, color: isSelected ? "var(--series-1)" : "var(--text-primary)" }}
+                      title={r.name}
+                    >
+                      {r.name}
+                      <span className="block text-[11px] font-normal sm:hidden" style={{ color: "var(--text-muted)" }}>
+                        {r.size.toLocaleString()} {unitWord} baru
+                      </span>
+                    </td>
+                    <td className="hidden px-2 py-1.5 text-right sm:table-cell" style={{ color: "var(--text-secondary)" }}>
+                      {r.size.toLocaleString()}
+                    </td>
+                    {HEADLINE_OFFSETS.map((k) => {
+                      const p = at(r, k);
+                      if (!p) {
+                        return (
+                          <td key={k} className="px-1 py-1.5 text-center" style={{ color: "var(--text-muted)" }} title="Belum ada cohort yang mencapai bulan ini">
+                            –
+                          </td>
+                        );
+                      }
+                      const unstable = p.cohorts < STABLE_COHORTS;
+                      const bright = p.rate > 0.72;
+                      return (
+                        <td key={k} className="px-0.5 py-0.5">
+                          <div
+                            className="mx-auto w-10 rounded py-1 text-center text-xs sm:w-14"
+                            style={{
+                              background: cellColor(p.rate),
+                              color: bright ? "var(--background)" : "#ffffff",
+                              fontWeight: bright ? 600 : 500,
+                              opacity: unstable ? 0.55 : 1,
+                            }}
+                            title={`${Math.round(p.rate * 100)}% masih menyewa di akhir bulan ke-${k} · dari ${p.cohorts} cohort${unstable ? " (belum stabil)" : ""}`}
+                          >
+                            {Math.round(p.rate * 100)}%{unstable ? "*" : ""}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+          Belum ada tipe unit dengan minimal {MIN_TYPE_SIZE} {unitWord} baru di site ini.
+        </p>
+      )}
+      <p className="mt-3 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+        {ranked.some((r) => r.points.some((p) => p.cohorts < STABLE_COHORTS)) && `* dari kurang dari ${STABLE_COHORTS} cohort, belum stabil.`}
+        {small.length > 0 && (
+          <>
+            {" "}
+            Sampel kecil (&lt; {MIN_TYPE_SIZE} {unitWord} baru), tidak diurutkan:{" "}
+            {small.map((r, i) => (
+              <span key={r.key}>
+                {i > 0 && ", "}
+                <button
+                  onClick={() => onPick(selected === r.key ? null : r.key)}
+                  className="hover:underline"
+                  style={{ color: selected === r.key ? "var(--series-1)" : "var(--text-secondary)" }}
+                >
+                  {r.name} ({r.size})
+                </button>
+              </span>
+            ))}
+            .
+          </>
+        )}
+      </p>
+    </>
+  );
+}
+
 const ISSUE_LABELS: Record<IssueKind, string> = {
   occupiedPastEnd: "Occupied, tanggal selesai sudah lewat",
   endedFutureEnd: "Ended, tanggal selesai masih di depan",
@@ -339,15 +470,16 @@ export default function CohortPage() {
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<CohortMode>("customer");
   const [site, setSite] = useState("all");
+  const [unitType, setUnitType] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (type: string | null) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch("/api/cohort", { signal: controller.signal });
+      const res = await fetch(type ? `/api/cohort?type=${encodeURIComponent(type)}` : "/api/cohort", { signal: controller.signal });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error ?? `Request failed with status ${res.status}`);
       setData(body as CohortReport);
@@ -361,14 +493,17 @@ export default function CohortPage() {
   }, []);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount, state settles asynchronously in `load`
-    load();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount/unit type change, state settles asynchronously in `load`
+    load(unitType);
     return () => abortRef.current?.abort();
-  }, [load]);
+  }, [load, unitType]);
 
   const siteKey = data?.tables[site] ? site : "all";
   const table = data?.tables[siteKey]?.[mode];
   const unitWord = mode === "unit" ? "unit" : "pelanggan";
+  // The type the tables below show — what the server applied, once loaded.
+  const typeName = data?.unitType ? (data.unitTypes.find((t) => t.key === data.unitType)?.name ?? data.unitType) : null;
+  const typeSuffix = typeName ? ` — ${typeName}` : "";
   const currentMonth = data?.today.slice(0, 7) ?? "";
   const newTotal = table ? table.rows.reduce((s, r) => s + r.size, 0) : 0;
   const occupiedNow = data?.occupiedNow[siteKey];
@@ -388,7 +523,7 @@ export default function CohortPage() {
             </h1>
           </div>
           <div className="flex items-baseline gap-4">
-            <button onClick={() => load()} className="text-sm hover:underline" style={{ color: "var(--text-secondary)" }}>
+            <button onClick={() => load(unitType)} className="text-sm hover:underline" style={{ color: "var(--text-secondary)" }}>
               Refresh now
             </button>
             {session?.user?.email && (
@@ -453,9 +588,47 @@ export default function CohortPage() {
                   ))}
                 </select>
               )}
+              {data.unitTypes.length > 0 && (
+                <select
+                  value={unitType ?? ""}
+                  onChange={(e) => setUnitType(e.target.value || null)}
+                  aria-label="Tipe unit"
+                  className="rounded-lg px-2.5 py-2 text-sm"
+                  style={{ background: "var(--background)", color: "var(--text-primary)", border: "1px solid var(--gridline)" }}
+                >
+                  <option value="">Semua tipe unit</option>
+                  {data.unitTypes.map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
-            <Section title={`Rata-rata retensi ${unitWord}`} subtitle="Dari semua cohort yang sudah mencapai bulan tersebut, dibobot jumlah awal tiap cohort.">
+            {data.unitTypes.length > 0 ? (
+              <Section
+                title={`Retensi per tipe unit — per ${unitWord}`}
+                subtitle={
+                  mode === "customer"
+                    ? "Diurutkan dari retensi bulan ke-6 tertinggi. Pelanggan dihitung bertahan di sebuah tipe selama masih menyewa minimal satu unit tipe itu; pindah ke tipe lain dihitung keluar dari tipe lama. Tipe = tipe unit saat ini di Storeganise. Klik baris untuk melihat cohort lengkapnya di bawah."
+                    : "Diurutkan dari retensi bulan ke-6 tertinggi. Setiap sewa diikuti sendiri-sendiri. Tipe = tipe unit saat ini di Storeganise. Klik baris untuk melihat cohort lengkapnya di bawah."
+                }
+              >
+                <TypeRetention
+                  rows={data.typeSummary[siteKey]?.[mode] ?? []}
+                  unitWord={unitWord}
+                  selected={unitType}
+                  onPick={setUnitType}
+                />
+              </Section>
+            ) : (
+              <p className="mb-6 text-xs" style={{ color: "var(--text-muted)" }}>
+                Daftar tipe unit tidak bisa diambil dari Storeganise, jadi retensi per tipe unit belum bisa ditampilkan.
+              </p>
+            )}
+
+            <Section title={`Rata-rata retensi ${unitWord}${typeSuffix}`} subtitle="Dari semua cohort yang sudah mencapai bulan tersebut, dibobot jumlah awal tiap cohort.">
               <div className="grid grid-cols-2 gap-5 sm:grid-cols-5">
                 {HEADLINE_OFFSETS.map((k) => {
                   const p = table.curve.find((c) => c.offset === k);
@@ -488,20 +661,23 @@ export default function CohortPage() {
             </Section>
 
             <Section
-              title="Kurva retensi rata-rata"
+              title={`Kurva retensi rata-rata${typeSuffix}`}
               subtitle="Persentase yang masih menyewa di akhir bulan ke-n sejak move-in pertama. Garis putus-putus = bulan yang baru dicapai kurang dari 3 cohort, jadi angkanya belum stabil."
             >
               <RetentionCurve points={table.curve} unitWord={unitWord} />
             </Section>
 
             <Section
-              title={`Tabel cohort — per ${unitWord}`}
+              title={`Tabel cohort — per ${unitWord}${typeSuffix}`}
               subtitle={`Baris = bulan ${mode === "unit" ? "sewa unit dimulai" : "move-in pertama"} (angka kecil = jumlah ${mode === "unit" ? "sewa" : "pelanggan"} baru di bulan itu). Kolom = bulan ke-n sejak itu. Sel = % yang masih menyewa di akhir bulan itu; bulan berjalan dihitung sampai hari ini. Sel kosong = bulan itu belum terjadi.`}
             >
               <CohortGrid table={table} currentMonth={currentMonth} unitWord={unitWord} />
             </Section>
 
-            <Section title="Cek kualitas data" subtitle="Supaya angka di atas bisa dipercaya: dibandingkan dengan data lain dari Storeganise.">
+            <Section
+              title={`Cek kualitas data${typeSuffix}`}
+              subtitle={`Supaya angka di atas bisa dipercaya: dibandingkan dengan data lain dari Storeganise.${typeName ? ` Hanya sewa unit bertipe ${typeName}.` : ""}`}
+            >
               <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
                 <div className="rounded-xl border p-3" style={{ borderColor: "var(--gridline)" }}>
                   <p className="mb-1 text-[11px] font-bold tracking-wide uppercase" style={{ color: "var(--text-muted)" }}>
@@ -561,6 +737,7 @@ export default function CohortPage() {
               <p className="mb-3 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
                 Rental yang status dan tanggalnya tidak cocok, atau tanggalnya kosong. Cari di Storeganise lewat ID rental atau unit.
                 {siteKey !== "all" ? " Hanya site yang dipilih." : ""}
+                {typeName ? ` Hanya tipe ${typeName}.` : ""}
               </p>
               <FlaggedRentals
                 rows={data.flagged}
