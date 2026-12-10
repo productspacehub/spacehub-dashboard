@@ -244,6 +244,11 @@ function CohortGrid({ table, currentMonth, unitWord }: { table: CohortTable; cur
 const RANK_OFFSET = 6;
 const MIN_TYPE_SIZE = 20;
 
+// "3 ukuran" for a category of several Storeganise unit types, with their
+// names on hover; nothing for "Tanpa tipe".
+const variantCount = (r: TypeSummaryRow) => (r.key === "__none__" ? "" : `${r.variants.length} ukuran`);
+const variantTitle = (r: TypeSummaryRow) => (r.key === "__none__" ? "Unit tanpa tipe di Storeganise" : `Tipe di Storeganise:\n${r.variants.join("\n")}`);
+
 function TypeRetention({
   rows,
   unitWord,
@@ -295,11 +300,14 @@ function TypeRetention({
                     <td
                       className="sticky left-0 z-[1] max-w-[7.5rem] truncate py-1.5 pr-3 font-medium sm:max-w-[16rem]"
                       style={{ background: rowBg, color: isSelected ? "var(--series-1)" : "var(--text-primary)" }}
-                      title={r.name}
+                      title={variantTitle(r)}
                     >
                       {r.name}
-                      <span className="block text-[11px] font-normal sm:hidden" style={{ color: "var(--text-muted)" }}>
-                        {r.size.toLocaleString()} {unitWord} baru
+                      <span className="block text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
+                        <span className="sm:hidden">
+                          {r.size.toLocaleString()} baru{variantCount(r) && " · "}
+                        </span>
+                        {variantCount(r)}
                       </span>
                     </td>
                     <td className="hidden px-2 py-1.5 text-right sm:table-cell" style={{ color: "var(--text-secondary)" }}>
@@ -357,6 +365,7 @@ function TypeRetention({
                   onClick={() => onPick(selected === r.key ? null : r.key)}
                   className="hover:underline"
                   style={{ color: selected === r.key ? "var(--series-1)" : "var(--text-secondary)" }}
+                  title={variantTitle(r)}
                 >
                   {r.name} ({r.size})
                 </button>
@@ -611,8 +620,8 @@ export default function CohortPage() {
                 title={`Retensi per tipe unit — per ${unitWord}`}
                 subtitle={
                   mode === "customer"
-                    ? "Diurutkan dari retensi bulan ke-6 tertinggi. Pelanggan dihitung bertahan di sebuah tipe selama masih menyewa minimal satu unit tipe itu; pindah ke tipe lain dihitung keluar dari tipe lama. Tipe = tipe unit saat ini di Storeganise. Klik baris untuk melihat cohort lengkapnya di bawah."
-                    : "Diurutkan dari retensi bulan ke-6 tertinggi. Setiap sewa diikuti sendiri-sendiri. Tipe = tipe unit saat ini di Storeganise. Klik baris untuk melihat cohort lengkapnya di bawah."
+                    ? "Diurutkan dari retensi bulan ke-6 tertinggi. Pelanggan dihitung bertahan di sebuah tipe selama masih menyewa minimal satu unit tipe itu; pindah ke tipe lain dihitung keluar dari tipe lama. Tipe = kategori tipe unit saat ini di Storeganise, tanpa ukuran (mis. semua Midi jadi satu; arahkan kursor ke nama untuk melihat ukurannya). Klik baris untuk melihat cohort lengkapnya di bawah."
+                    : "Diurutkan dari retensi bulan ke-6 tertinggi. Setiap sewa diikuti sendiri-sendiri. Tipe = kategori tipe unit saat ini di Storeganise, tanpa ukuran (mis. semua Midi jadi satu; arahkan kursor ke nama untuk melihat ukurannya). Klik baris untuk melihat cohort lengkapnya di bawah."
                 }
               >
                 <TypeRetention

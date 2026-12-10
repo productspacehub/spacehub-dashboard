@@ -70,6 +70,8 @@ export type CohortReport = {
 export type TypeSummaryRow = {
   key: string;
   name: string;
+  // The Storeganise unit-type names grouped under this category.
+  variants: string[];
   // Customers/rentals whose first month falls in the cohorts shown.
   size: number;
   // The average retention curve at the headline months.
@@ -260,33 +262,63 @@ export const NO_TYPE_KEY = "__none__";
 const NO_TYPE_NAME = "Tanpa tipe";
 const SUMMARY_OFFSETS = [1, 3, 6, 12];
 
-// Unit type of a rented unit, by the type's name: types named alike (e.g. one
-// per site) are one group; the site filter separates sites. Uses the unit's
-// type today — a rental doesn't record the type it was rented as.
+// Storeganise unit types are named "Category (size)", e.g. "Midi (2,86 m²)";
+// the cohort groups them by category ("Midi"). A name without a parenthesis
+// is its own category.
+export function typeCategory(name: string): string {
+  const clean = name.replace(/\s+/g, " ").trim();
+  return clean.split("(")[0].trim() || clean;
+}
+
+export type UnitTypeGroup = { key: string; name: string; full: string };
+
+const capitalised = (s: string) => (s[0] !== undefined && s[0] !== s[0].toLowerCase() ? 1 : 0);
+
+// Unit type category of a rented unit. Categories match case-insensitively
+// and show their most common spelling. Uses the unit's type today — a rental
+// doesn't record the type it was rented as.
 export function unitTypeResolver(
   units: { id: string; typeId?: string }[],
   unitTypes: StoreganiseUnitType[]
-): (unitId: string | undefined) => { key: string; name: string } {
-  const nameByTypeId = new Map(unitTypes.map((t) => [t.id, pickTitle(t.title, t.name ?? "").trim()]));
+): (unitId: string | undefined) => UnitTypeGroup {
+  const fullByTypeId = new Map(unitTypes.map((t) => [t.id, pickTitle(t.title, t.name ?? "").replace(/\s+/g, " ").trim()]));
+  const spellings = new Map<string, Map<string, number>>();
+  for (const full of fullByTypeId.values()) {
+    if (!full) continue;
+    const category = typeCategory(full);
+    const counts = spellings.get(category.toLowerCase()) ?? new Map<string, number>();
+    counts.set(category, (counts.get(category) ?? 0) + 1);
+    spellings.set(category.toLowerCase(), counts);
+  }
+  const displayByKey = new Map(
+    Array.from(spellings.entries()).map(([key, counts]) => [
+      key,
+      // Most used; on a tie, the capitalised one ("Midi" over "midi").
+      Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || capitalised(b[0]) - capitalised(a[0]) || a[0].localeCompare(b[0]))[0][0],
+    ])
+  );
   const typeIdByUnit = new Map(units.map((u) => [u.id, u.typeId]));
   return (unitId) => {
     const typeId = unitId ? typeIdByUnit.get(unitId) : undefined;
-    const name = typeId ? nameByTypeId.get(typeId) : undefined;
-    return name ? { key: name, name } : { key: NO_TYPE_KEY, name: NO_TYPE_NAME };
+    const full = typeId ? fullByTypeId.get(typeId) : undefined;
+    if (!full) return { key: NO_TYPE_KEY, name: NO_TYPE_NAME, full: NO_TYPE_NAME };
+    const key = typeCategory(full).toLowerCase();
+    return { key, name: displayByKey.get(key) ?? typeCategory(full), full };
   };
 }
 
 export function summarizeByType(
   stays: Stay[],
-  typeOf: (unitId: string | undefined) => { key: string; name: string },
+  typeOf: (unitId: string | undefined) => UnitTypeGroup,
   mode: CohortMode,
   today: string
 ): TypeSummaryRow[] {
-  const groups = new Map<string, { name: string; stays: Stay[] }>();
+  const groups = new Map<string, { name: string; variants: Set<string>; stays: Stay[] }>();
   for (const stay of stays) {
     const t = typeOf(stay.unitId);
-    const g = groups.get(t.key) ?? { name: t.name, stays: [] };
+    const g = groups.get(t.key) ?? { name: t.name, variants: new Set<string>(), stays: [] };
     g.stays.push(stay);
+    g.variants.add(t.full);
     groups.set(t.key, g);
   }
   return Array.from(groups.entries()).map(([key, g]) => {
@@ -294,6 +326,7 @@ export function summarizeByType(
     return {
       key,
       name: g.name,
+      variants: Array.from(g.variants).sort((a, b) => a.localeCompare(b, "id", { numeric: true })),
       size: table.rows.reduce((sum, r) => sum + r.size, 0),
       points: table.curve
         .filter((c) => SUMMARY_OFFSETS.includes(c.offset))
