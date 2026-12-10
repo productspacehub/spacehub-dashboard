@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import Image from "next/image";
 import Link from "next/link";
 import { signOut, useSession } from "next-auth/react";
-import type { CohortMode, CohortReport, CohortTable, CurvePoint, FlaggedRentalRow, IssueKind, TypeSummaryRow } from "@/lib/cohort";
+import type { CohortMode, CohortReport, CohortTable, CurvePoint, FlaggedRentalRow, IssueKind } from "@/lib/cohort";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const monthLabel = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
@@ -235,146 +235,6 @@ function CohortGrid({ table, currentMonth, unitWord }: { table: CohortTable; cur
           </span>
         </Tooltip>
       )}
-    </>
-  );
-}
-
-// Unit types are ranked by month-6 retention; fewer new customers/rentals than
-// this in the cohorts shown is too few to rank.
-const RANK_OFFSET = 6;
-const MIN_TYPE_SIZE = 20;
-
-// "3 ukuran" for a category of several Storeganise unit types, with their
-// names on hover; nothing for "Tanpa tipe".
-const variantCount = (r: TypeSummaryRow) => (r.key === "__none__" ? "" : `${r.variants.length} ukuran`);
-const variantTitle = (r: TypeSummaryRow) => (r.key === "__none__" ? "Unit tanpa tipe di Storeganise" : `Tipe di Storeganise:\n${r.variants.join("\n")}`);
-
-function TypeRetention({
-  rows,
-  unitWord,
-  selected,
-  onPick,
-}: {
-  rows: TypeSummaryRow[];
-  unitWord: string;
-  selected: string | null;
-  onPick: (key: string | null) => void;
-}) {
-  const at = (r: TypeSummaryRow, k: number) => r.points.find((p) => p.offset === k);
-  const ranked = rows
-    .filter((r) => r.size >= MIN_TYPE_SIZE)
-    .sort((a, b) => (at(b, RANK_OFFSET)?.rate ?? -1) - (at(a, RANK_OFFSET)?.rate ?? -1) || b.size - a.size);
-  const small = rows.filter((r) => r.size < MIN_TYPE_SIZE).sort((a, b) => b.size - a.size);
-  if (rows.length === 0) return <p className="text-sm" style={{ color: "var(--text-muted)" }}>Belum ada sewa di site ini.</p>;
-  return (
-    <>
-      {ranked.length > 0 ? (
-        <div className="overflow-x-auto">
-          <table className="w-full border-separate text-sm tabular-nums" style={{ borderSpacing: "0 2px" }}>
-            <thead>
-              <tr className="text-[11px] font-bold tracking-wide uppercase" style={{ color: "var(--text-muted)" }}>
-                <th className="sticky left-0 z-[1] py-1 pr-3 text-left" style={{ background: "var(--surface-1)" }}>
-                  Tipe unit
-                </th>
-                <th className="hidden px-2 py-1 text-right whitespace-nowrap sm:table-cell">{unitWord === "unit" ? "Sewa baru" : "Pelanggan baru"}</th>
-                {HEADLINE_OFFSETS.map((k) => (
-                  <th key={k} className="px-0.5 py-1 text-center whitespace-nowrap sm:px-1">
-                    <span className="sm:hidden">Bln {k}</span>
-                    <span className="hidden sm:inline">Bln ke-{k}</span>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {ranked.map((r) => {
-                const isSelected = selected === r.key;
-                const rowBg = isSelected ? "color-mix(in srgb, var(--series-1) 16%, var(--surface-1))" : "var(--surface-1)";
-                return (
-                  <tr
-                    key={r.key}
-                    onClick={() => onPick(isSelected ? null : r.key)}
-                    className="cursor-pointer"
-                    style={{ background: rowBg }}
-                    title={isSelected ? "Klik lagi untuk kembali ke semua tipe" : "Lihat cohort lengkap tipe ini"}
-                  >
-                    <td
-                      className="sticky left-0 z-[1] max-w-[7.5rem] truncate py-1.5 pr-3 font-medium sm:max-w-[16rem]"
-                      style={{ background: rowBg, color: isSelected ? "var(--series-1)" : "var(--text-primary)" }}
-                      title={variantTitle(r)}
-                    >
-                      {r.name}
-                      <span className="block text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
-                        <span className="sm:hidden">
-                          {r.size.toLocaleString()} baru{variantCount(r) && " · "}
-                        </span>
-                        {variantCount(r)}
-                      </span>
-                    </td>
-                    <td className="hidden px-2 py-1.5 text-right sm:table-cell" style={{ color: "var(--text-secondary)" }}>
-                      {r.size.toLocaleString()}
-                    </td>
-                    {HEADLINE_OFFSETS.map((k) => {
-                      const p = at(r, k);
-                      if (!p) {
-                        return (
-                          <td key={k} className="px-1 py-1.5 text-center" style={{ color: "var(--text-muted)" }} title="Belum ada cohort yang mencapai bulan ini">
-                            –
-                          </td>
-                        );
-                      }
-                      const unstable = p.cohorts < STABLE_COHORTS;
-                      const bright = p.rate > 0.72;
-                      return (
-                        <td key={k} className="px-0.5 py-0.5">
-                          <div
-                            className="mx-auto w-10 rounded py-1 text-center text-xs sm:w-14"
-                            style={{
-                              background: cellColor(p.rate),
-                              color: bright ? "var(--background)" : "#ffffff",
-                              fontWeight: bright ? 600 : 500,
-                              opacity: unstable ? 0.55 : 1,
-                            }}
-                            title={`${Math.round(p.rate * 100)}% masih menyewa di akhir bulan ke-${k} · dari ${p.cohorts} cohort${unstable ? " (belum stabil)" : ""}`}
-                          >
-                            {Math.round(p.rate * 100)}%{unstable ? "*" : ""}
-                          </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-          Belum ada tipe unit dengan minimal {MIN_TYPE_SIZE} {unitWord} baru di site ini.
-        </p>
-      )}
-      <p className="mt-3 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
-        {ranked.some((r) => r.points.some((p) => p.cohorts < STABLE_COHORTS)) && `* dari kurang dari ${STABLE_COHORTS} cohort, belum stabil.`}
-        {small.length > 0 && (
-          <>
-            {" "}
-            Sampel kecil (&lt; {MIN_TYPE_SIZE} {unitWord} baru), tidak diurutkan:{" "}
-            {small.map((r, i) => (
-              <span key={r.key}>
-                {i > 0 && ", "}
-                <button
-                  onClick={() => onPick(selected === r.key ? null : r.key)}
-                  className="hover:underline"
-                  style={{ color: selected === r.key ? "var(--series-1)" : "var(--text-secondary)" }}
-                  title={variantTitle(r)}
-                >
-                  {r.name} ({r.size})
-                </button>
-              </span>
-            ))}
-            .
-          </>
-        )}
-      </p>
     </>
   );
 }
@@ -615,25 +475,9 @@ export default function CohortPage() {
               )}
             </div>
 
-            {data.unitTypes.length > 0 ? (
-              <Section
-                title={`Retensi per tipe unit — per ${unitWord}`}
-                subtitle={
-                  mode === "customer"
-                    ? "Diurutkan dari retensi bulan ke-6 tertinggi. Pelanggan dihitung bertahan di sebuah tipe selama masih menyewa minimal satu unit tipe itu; pindah ke tipe lain dihitung keluar dari tipe lama. Tipe = kategori tipe unit saat ini di Storeganise, tanpa ukuran (mis. semua Midi jadi satu; arahkan kursor ke nama untuk melihat ukurannya). Klik baris untuk melihat cohort lengkapnya di bawah."
-                    : "Diurutkan dari retensi bulan ke-6 tertinggi. Setiap sewa diikuti sendiri-sendiri. Tipe = kategori tipe unit saat ini di Storeganise, tanpa ukuran (mis. semua Midi jadi satu; arahkan kursor ke nama untuk melihat ukurannya). Klik baris untuk melihat cohort lengkapnya di bawah."
-                }
-              >
-                <TypeRetention
-                  rows={data.typeSummary[siteKey]?.[mode] ?? []}
-                  unitWord={unitWord}
-                  selected={unitType}
-                  onPick={setUnitType}
-                />
-              </Section>
-            ) : (
-              <p className="mb-6 text-xs" style={{ color: "var(--text-muted)" }}>
-                Daftar tipe unit tidak bisa diambil dari Storeganise, jadi retensi per tipe unit belum bisa ditampilkan.
+            {data.unitTypes.length === 0 && (
+              <p className="-mt-3 mb-6 text-xs" style={{ color: "var(--text-muted)" }}>
+                Daftar tipe unit tidak bisa diambil dari Storeganise, jadi filter tipe unit tidak tersedia.
               </p>
             )}
 
@@ -779,6 +623,11 @@ export default function CohortPage() {
                   Sumber: unit rental Storeganise berstatus <i>occupied</i> dan <i>ended</i>, memakai tanggal mulai dan tanggal selesai
                   sewa. Kalau status dan tanggal tidak cocok, status yang dipakai: rental occupied dihitung masih menyewa sampai hari ini,
                   rental ended dihitung sudah selesai paling lambat hari ini. Rental yang batal sebelum move-in tidak dihitung. Dengan filter site, hanya sewa di site itu yang dilihat.
+                </li>
+                <li>
+                  <b>Filter tipe unit:</b> tipe = kategori tipe unit saat ini di Storeganise, tanpa ukuran (semua &quot;Midi (… m2)&quot; jadi
+                  Midi). Per pelanggan, pelanggan dihitung bertahan di tipe itu selama masih menyewa minimal satu unit tipe itu; pindah
+                  ke tipe lain dihitung berhenti dari tipe lama. Rental yang unitnya tidak punya tipe masuk &quot;Tanpa tipe&quot;.
                 </li>
                 <li>Cohort bulan berjalan baru berisi yang move-in sampai hari ini. Hanya angka gabungan, tanpa nama pelanggan.</li>
               </ul>

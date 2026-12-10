@@ -48,15 +48,11 @@ export type CohortReport = {
   generatedAt: string;
   today: string;
   sites: { id: string; name: string }[];
-  // Unit types found on rented units (grouped by name), for the type filter;
+  // Unit type categories found on rented units, for the type filter;
   // empty when Storeganise's unit-type list couldn't be read.
   unitTypes: { key: string; name: string }[];
   // The unit type the tables below are limited to, or null for all types.
   unitType: string | null;
-  // Retention per unit type, by site key ("all" + site ids) and mode — always
-  // for every type, whatever `unitType` is.
-  typeSummary: Record<string, Record<CohortMode, TypeSummaryRow[]>>;
-  // Keyed by site id, plus "all".
   tables: Record<string, Record<CohortMode, CohortTable>>;
   // For the data-quality panel: what Storeganise says is occupied right now,
   // to compare with what the rental dates say.
@@ -65,17 +61,6 @@ export type CohortReport = {
   // The rentals behind `issues`, to look up in Storeganise. No customer
   // names — rental id and unit are enough to find them there.
   flagged: FlaggedRentalRow[];
-};
-
-export type TypeSummaryRow = {
-  key: string;
-  name: string;
-  // The Storeganise unit-type names grouped under this category.
-  variants: string[];
-  // Customers/rentals whose first month falls in the cohorts shown.
-  size: number;
-  // The average retention curve at the headline months.
-  points: { offset: number; rate: number; cohorts: number }[];
 };
 
 export type FlaggedRentalRow = {
@@ -260,7 +245,6 @@ const KIND_ORDER: IssueKind[] = ["occupiedPastEnd", "endedFutureEnd", "occupiedF
 
 export const NO_TYPE_KEY = "__none__";
 const NO_TYPE_NAME = "Tanpa tipe";
-const SUMMARY_OFFSETS = [1, 3, 6, 12];
 
 // Storeganise unit types are named "Category (size)", e.g. "Midi (2,86 m²)";
 // the cohort groups them by category ("Midi"). A name without a parenthesis
@@ -270,7 +254,7 @@ export function typeCategory(name: string): string {
   return clean.split("(")[0].trim() || clean;
 }
 
-export type UnitTypeGroup = { key: string; name: string; full: string };
+export type UnitTypeGroup = { key: string; name: string };
 
 const capitalised = (s: string) => (s[0] !== undefined && s[0] !== s[0].toLowerCase() ? 1 : 0);
 
@@ -301,38 +285,10 @@ export function unitTypeResolver(
   return (unitId) => {
     const typeId = unitId ? typeIdByUnit.get(unitId) : undefined;
     const full = typeId ? fullByTypeId.get(typeId) : undefined;
-    if (!full) return { key: NO_TYPE_KEY, name: NO_TYPE_NAME, full: NO_TYPE_NAME };
+    if (!full) return { key: NO_TYPE_KEY, name: NO_TYPE_NAME };
     const key = typeCategory(full).toLowerCase();
-    return { key, name: displayByKey.get(key) ?? typeCategory(full), full };
+    return { key, name: displayByKey.get(key) ?? typeCategory(full) };
   };
-}
-
-export function summarizeByType(
-  stays: Stay[],
-  typeOf: (unitId: string | undefined) => UnitTypeGroup,
-  mode: CohortMode,
-  today: string
-): TypeSummaryRow[] {
-  const groups = new Map<string, { name: string; variants: Set<string>; stays: Stay[] }>();
-  for (const stay of stays) {
-    const t = typeOf(stay.unitId);
-    const g = groups.get(t.key) ?? { name: t.name, variants: new Set<string>(), stays: [] };
-    g.stays.push(stay);
-    g.variants.add(t.full);
-    groups.set(t.key, g);
-  }
-  return Array.from(groups.entries()).map(([key, g]) => {
-    const table = buildCohortTable(g.stays, mode, today);
-    return {
-      key,
-      name: g.name,
-      variants: Array.from(g.variants).sort((a, b) => a.localeCompare(b, "id", { numeric: true })),
-      size: table.rows.reduce((sum, r) => sum + r.size, 0),
-      points: table.curve
-        .filter((c) => SUMMARY_OFFSETS.includes(c.offset))
-        .map((c) => ({ offset: c.offset, rate: c.rate, cohorts: c.cohorts })),
-    };
-  });
 }
 
 export async function getCohortReport(unitTypeKey: string | null = null): Promise<CohortReport> {
@@ -352,16 +308,8 @@ export async function getCohortReport(unitTypeKey: string | null = null): Promis
   // the dropdowns don't change when a type is picked.
   const all = toStays([...allOccupied, ...allEnded], today);
   const siteIds = Array.from(new Set(all.stays.map((s) => s.siteId)));
-  const typeSummary: CohortReport["typeSummary"] = {};
   const typeNames = new Map<string, string>();
   if (typesKnown) {
-    for (const key of ["all", ...siteIds]) {
-      const subset = key === "all" ? all.stays : all.stays.filter((s) => s.siteId === key);
-      typeSummary[key] = {
-        customer: summarizeByType(subset, typeOf, "customer", today),
-        unit: summarizeByType(subset, typeOf, "unit", today),
-      };
-    }
     for (const s of all.stays) {
       const t = typeOf(s.unitId);
       typeNames.set(t.key, t.name);
@@ -396,7 +344,6 @@ export async function getCohortReport(unitTypeKey: string | null = null): Promis
       .map(([key, name]) => ({ key, name }))
       .sort((a, b) => (a.key === NO_TYPE_KEY ? 1 : b.key === NO_TYPE_KEY ? -1 : a.name.localeCompare(b.name))),
     unitType,
-    typeSummary,
     tables,
     occupiedNow,
     issues,
