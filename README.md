@@ -3,6 +3,12 @@
 Real-time unit occupancy rate for Spacehub, pulled from the Storeganise Admin API.
 Access is gated behind Google login, restricted to `@spacehub.id` accounts.
 
+This repo is the **metrics dashboard** only: Occupancy, Cash-in, Revenue
+(Accrual), Move Activity, Cohort retention, Booking Activity, the address
+profile/mapping pages, the daily snapshot and revenue-sync crons, and the
+`/api/digest` endpoint for the Slack digest. The admin **booking tool** lives
+in its own app, [spacehub-booking](https://github.com/productspacehub/spacehub-booking).
+
 ## Setup
 
 1. In the Storeganise admin app, go to **Settings > Developer** and create an API key
@@ -295,9 +301,10 @@ Open [http://localhost:3000](http://localhost:3000) — you'll be redirected to
   `totalRevenue` field names, only the UI-facing label changed. Uses the same
   "Bulan ini / Bulan lalu / Bulan lain" period selector as Cash-in and Move
   Activity. Unlike every other module on
-  this dashboard, it reads from this app's own Postgres `bookings` /
-  `booking_addons` tables (the same system of record as `/bookings`, see
-  below) rather than Storeganise — these four business lines have no
+  this dashboard, it reads the shared Postgres `bookings` /
+  `booking_addons` tables, which the separate booking app
+  ([spacehub-booking](https://github.com/productspacehub/spacehub-booking))
+  owns and writes, rather than Storeganise — these four business lines have no
   Storeganise equivalent at all. On the home page it's shown in its own
   "Lini Bisnis Lain" section, visually separated from the three Storeganise-
   backed Self-Storage modules above it, so it reads clearly as a different
@@ -308,7 +315,7 @@ Open [http://localhost:3000](http://localhost:3000) — you'll be redirected to
     Activity's Move In excludes only rentals that never actually happened.
     Deliberately grouped by `start_date` (when the booking is *for*) rather
     than `created_at` (when the entry was typed into the system, which
-    cannot be backdated — see `createBooking` in `src/lib/bookings.ts`):
+    cannot be backdated — see `createBooking` in spacehub-booking's `src/lib/bookings.ts`):
     staff routinely enter a batch of bookings for several different dates in
     one sitting, which would cluster everything on the data-entry day under
     a `created_at` grouping instead of reflecting the days the bookings
@@ -444,224 +451,20 @@ Open [http://localhost:3000](http://localhost:3000) — you'll be redirected to
       still in the queue are taken, and an existing mapping is never
       overwritten. "Batalkan impor ini" deletes a batch; anything re-mapped
       by hand since then stays.
-- **Bookings** (`/bookings`) — the SpaceHub Centralized Booking System MVP.
-  Deliberately kept separate from the dashboard above, including off the
-  home page: it's a different tool for a different purpose (admin-driven
-  booking management), not one more occupancy/cash-in-style metric — reached
-  by going to `/bookings` directly, not linked from `/`. **Not to be confused
-  with Booking Activity above** (`/booking-activity`, linked from `/`):
-  Booking Activity is a read-only metrics view over the same underlying
-  data, the same way Cash-in is a metrics view over Storeganise's invoices —
-  `/bookings` is where staff actually create and manage bookings. Unlike the
-  modules above, it isn't read from Storeganise at all: it's this app's own
-  Postgres-backed system of record (`src/lib/bookings.ts`, schema in
-  `migrations/` — see "Database migrations" below), since shared storage/co-working/
-  meeting-room/studio bookings are a separate business line with no
-  Storeganise equivalent. The data model is intentionally module-agnostic (a
-  `module_type` column on the shared tables — all four modules,
-  `shared_storage`/`co_working`/`meeting_room`/`studio`, are active) so each
-  new module only adds config (`MODULE_CONFIG` in
-  `src/lib/bookingConstants.ts`), never a schema rework. `/bookings` (Shared
-  Storage), `/bookings/coworking` (Co-working), `/bookings/meetingroom`
-  (Meeting Room), and `/bookings/studio` (Studio) are separate list/create
-  pages — their meaningful fields differ too much to share one table
-  (Container vs. Addons vs. time slot + room) — switchable via the tab row
-  at the top of any of them (`ModuleTabs`), but `/bookings/[id]` is one
-  shared, adaptive detail page: it renders a Container section, an Addons
-  section, and/or a room+time-slot section depending on the loaded
-  booking's own `moduleType`.
-  - **Customer** (`customers` table) is shared across all modules by design —
-    one record reused everywhere, searchable by phone or name
-    (`GET /api/customers?q=`), with inline creation from the booking form.
-  - **Booking** (`bookings` table) is the core object: customer, package
-    type, dates, price, source (Online Inquiry / Walk-in), payment status,
-    and status. Status is one of Pending Payment → Confirmed → Active →
-    Completed, with Cancelled/No-Show exits — admin-driven for the
-    Pending Payment → Confirmed step everywhere, and for Shared Storage/
-    Co-working the rest of the way too (see below for Meeting Room/Studio).
-    `updateBooking` enforces invariants directly rather than leaving them to
-    the UI, and the exact behavior is module-config-driven (`MODULE_CONFIG`):
-    flipping payment to Paid while a booking is still Pending Payment
-    auto-advances it —  for Shared Storage, to Confirmed
-    (`requiresContainer: true`, still needs a container assigned at
-    drop-off); for Co-working, straight to Active
-    (`autoActivateOnPayment: true` — availability is a headcount check, so
-    there's nothing else to wait for). Moving to Active for a module with
-    `requiresContainer` additionally requires a Free container in the same
-    request.
-  - **Meeting Room/Studio auto-advance Confirmed → Active → Completed as
-    the booking's own start/end time arrives** (`computeEffectiveStatus`) —
-    the one exception to "status changes are admin-driven," and deliberately
-    scoped to just these two modules: Shared Storage's Active means a
-    container has actually been assigned (a real physical event, not just a
-    date arriving) and Co-working already skips Confirmed entirely on
-    payment, so neither has a "service time" for this to hinge on. Computed
-    at read time against the Jakarta wall-clock, the same derived-not-stored
-    approach as `isOverdue`/Container status below — there is no cron job
-    for this, so it can never drift out of sync with the clock or depend on
-    a scheduled run that might not have happened yet; every list/detail read
-    is simply always correct for the moment it's read. The raw `status`
-    column is never silently rewritten in the background — it only changes
-    through an explicit admin save (at which point, if nothing else
-    overrides it, the save naturally persists whatever the booking's current
-    effective status was, since the detail page's status field is
-    initialized from it). The computation only ever advances forward
-    (Confirmed → Active → Completed), never retreats — an admin who manually
-    sets Active before the start time, or Cancelled/No-Show at any point,
-    is never overridden backwards by it. Because status for these two
-    modules is computed rather than stored, `listBookings` can't filter or
-    tally counts for them with a SQL `WHERE status = …`/`GROUP BY status`
-    against the raw column (it would miss or wrongly include bookings whose
-    displayed status has since moved on) — it fetches the module's full
-    booking list instead and does status filtering, search, and the count
-    tallies in JS against the already-computed status; Shared Storage/
-    Co-working are unaffected and keep doing both at the SQL level exactly
-    as before.
-  - A booking still Active past its own end date is flagged `isOverdue`
-    (computed at read time from `status`/`end_date` vs. today's Jakarta
-    calendar day, not stored — same reasoning as Container status below: it
-    can never drift out of sync, and "today" advances on its own with no
-    scheduled job needed). Shown as a red "Overdue" badge on the list and a
-    warning banner with days-overdue on the detail page.
-  - **Container** (`containers` table) is the physical shared-storage box —
-    used only by modules with `requiresContainer: true` (Shared Storage
-    today). Its Free/Assigned status is *derived*, not stored — computed as
-    "Assigned iff some booking with status = Active currently references
-    it" (a `LEFT JOIN` in `listContainers`/`getFreeContainers`). This keeps
-    container state always consistent with booking state with no second
-    place to update when a booking's status changes, and makes "prevent
-    assigning a container already Assigned elsewhere" a simple existence
-    check rather than a lock. `/bookings/containers` is the lookup screen —
-    search by Container ID, see which customer/booking currently holds it,
-    add new containers one at a time (no bulk import in the MVP; admins add
-    them as needed), and rename one inline (`PATCH /api/containers/:id`,
-    `updateContainer`) for when a physical box gets relabeled — safe to do
-    even while the container is Assigned, since every booking's
-    `containerLabel` is resolved through the same live `JOIN` as
-    Free/Assigned status rather than stored as a snapshot, so a rename is
-    reflected immediately everywhere that container is referenced, past
-    bookings included.
-  - **Meeting Room / Studio** (`resources` table; `start_time`/`end_time`/
-    `resource_id` columns on `bookings`) are the two time-slot modules
-    (`usesTimeSlots: true` in `MODULE_CONFIG`) — functionally identical to
-    each other (same conflict rules, same UI), just scoped to a different
-    `module_type` and a different set of rooms, so they share almost all of
-    their code: `TimeSlotBookingList`/`TimeSlotResourcesPage` components and
-    a `checkResourceConflict` helper in `src/lib/bookings.ts`, with each
-    module's pages (`/bookings/meetingroom/*`, `/bookings/studio/*`) as
-    thin wrappers passing in `moduleType`. Unlike Shared Storage/Co-working,
-    a booking here has no separate end date — one `start_date` plus a
-    `start_time`/`end_time` pair — and instead of a Container, it needs a
-    `resource_id` (which room). `/bookings/meetingroom/resources` and
-    `/bookings/studio/resources` are simple add-only room lists (no
-    Free/Assigned state like Container: a room isn't "occupied" as a
-    whole, just unavailable for specific overlapping time ranges).
-    `createBooking`/`updateBooking` reject a new or edited booking whose
-    room+date+time-range overlaps another **non-cancelled** booking on the
-    same room (interval overlap: `start_time < newEnd AND end_time >
-    newStart`), automatically and with no manual override in the MVP —
-    surfaced to the admin as a plain error message on the booking form
-    rather than a calendar UI (a full calendar/grid view was considered and
-    deliberately deferred; a sorted list is enough for v1's expected
-    volume). Pricing here is manual, same as the other modules — there is
-    no automatic per-hour rate calculation from the selected time range, so
-    "Harga paket" is a plain editable field the admin fills in themselves.
-    A minimum booking duration was briefly enforced per module
-    (`minBookingHours` in `MODULE_CONFIG`) and has since been turned back
-    off (`null`) for both Meeting Room and Studio — the config point is
-    still there, so re-enabling a minimum later (the same or a different
-    number of hours, and independently per module) is a one-line change,
-    not a feature to rebuild.
-  - **Rate/Package Config** (`rate_packages` table) is an admin-editable
-    price list per module (e.g. Daily/Weekly for Shared Storage; Hot Desk
-    Daily/Weekly/Monthly for Co-working) rather than hardcoded pricing,
-    since real numbers weren't finalized when this shipped. `PUT /api/rates`
-    (`?module=`) replaces the whole list for that module in one call (upsert
-    what's present, delete what's dropped) — simple enough for a handful of
-    rows an admin edits together, at `/bookings/rates`,
-    `/bookings/coworking/rates`, `/bookings/meetingroom/rates`, and
-    `/bookings/studio/rates`. Ships with no rows; a booking's package can
-    still be entered manually if the rate table is empty. Selecting a
-    package on a booking's create form pre-fills price from this table, but
-    price stays editable per-booking (manual overrides/discounts, per the
-    spec).
-    - **Per-room pricing** (Meeting Room/Studio only): a rate row optionally
-      carries a `resource_id` — a package name (e.g. "Per Jam") can be
-      priced once per room, plus one more time with no room set at all as
-      the fallback price for any room that doesn't have its own override.
-      The uniqueness rule (one row per module+package+room) lives on
-      `rate_packages_module_pkg_resource_idx`, a `COALESCE(resource_id, 0)`
-      expression index rather than a plain column constraint — Postgres
-      treats plain `NULL` as never equal to itself in a unique constraint,
-      which would let multiple "applies to every room" rows for the same
-      package name pile up uncontrolled. `setRatePackages` mirrors this:
-      upserts and the "delete what's no longer in the list" cleanup are
-      both keyed by (package name, room) pairs, not package name alone, via
-      `unnest($names, $resourceIds)`. On the booking form, picking a room
-      re-prices an already-selected package and vice versa (whichever field
-      changes second wins) — `findRate` always prefers a room-specific row
-      over the room-less fallback when both exist for the same name, so
-      `/bookings/meetingroom/rates` and `/bookings/studio/rates`'s room
-      dropdown never shows two identically-labeled options for one room
-      (only the more specific one, marked "(harga khusus ruang ini)" when
-      it overrides a generic price of the same name).
-  - **Addons** (`addons` table, admin-editable at `/bookings/addons`,
-    `/bookings/coworking/addons`, `/bookings/meetingroom/addons`, and
-    `/bookings/studio/addons` — Padlock for Shared Storage; free water
-    refill/TV/lockers for Co-working) follow the same "ships empty, replace
-    the whole list" pattern as rate packages (`PUT /api/addons?module=`),
-    and are available to every module — the spec's "not used by Shared
-    Storage in MVP" note turned out to not hold once a real Shared Storage
-    addon (Padlock) came up, and nothing about the schema was
-    module-specific to begin with. A booking's selected addons
-    (`booking_addons` table, with a `quantity` per line — e.g. 3 padlocks
-    on one booking) are stored as a name+price *snapshot* at selection time
-    rather than a foreign key — renaming, repricing, or removing an addon
-    from the admin menu later never changes what an already-made booking
-    shows. The booking form and detail page show Harga (the base package
-    price, still independently editable for per-booking discounts) and
-    Addon as clearly separate fields/sections, then a computed, read-only
-    Total (Harga + Σ addon price × quantity) — never stored, recalculated
-    from current form state every render, so it can't drift out of sync
-    with whatever's actually selected.
-  - Payment is manual in the MVP: admin generates a payment link outside the
-    system (e.g. via Xendit) and records it as free text
-    (`payment_reference`) against the booking; there's no auto-generation or
-    webhook reconciliation. Direct Xendit API integration is a deliberately
-    deferred Phase 2 enhancement, not required to launch.
-  - **Payment receipt** (`/bookings/:id/receipt`) — a "Cetak kwitansi" link
-    on the detail page, shown only once `paymentStatus` is Paid, opens a
-    printable receipt built entirely from data the booking already has (no
-    new fields): customer, module-appropriate service details (room+time
-    for Meeting Room/Studio, container for Shared Storage, date range
-    otherwise), the price/addons breakdown and total, and the payment
-    reference. Printed via the browser's own Print dialog ("Save as PDF")
-    rather than a server-generated PDF file — no new dependency, and every
-    browser already does this well; the admin saves or prints it and
-    forwards it to the customer themselves (there's still no customer-
-    facing/self-service surface in this app). The receipt card is always
-    styled light (plain white background, black text, via `print:bg-white`
-    on the page wrapper rather than the usual `var(--background)` inline
-    style, which an inline style can't be overridden by a `print:` utility
-    class) regardless of the rest of the app's fixed dark theme — print
-    and screen preview always match, since the light styling *is* what
-    prints, not a separate stylesheet to keep in sync. Opening the receipt
-    URL directly for a booking that isn't Paid shows a plain explanatory
-    message instead of a receipt. The reference number is simply the
-    booking's own id (`Booking #123`) — no separate sequential invoice
-    numbering scheme.
-  - Co-working's "headcount check" availability (§7.1) is informational
-    only in the MVP — `getActiveHeadcountToday`/`GET /api/bookings/headcount`
-    counts today's Active bookings for a module (shown on
-    `/bookings/coworking`) but never blocks creating another booking, even
-    past that number. No capacity limit is configured or enforced.
-  - Out of scope for this MVP (see the spec's non-goals): customer
-    self-service booking (admin creates every booking), deposits/holds,
-    unit-level placement tracking (which physical unit a container sits in
-    stays a manual, offline staff process), reporting/analytics dashboards,
-    automated WhatsApp notifications, and role-based permissions (single
-    all-access admin role, reusing this app's existing `@spacehub.id` login —
-    no separate auth for this module).
+- **Booking tool** — moved to its own app,
+  [spacehub-booking](https://github.com/productspacehub/spacehub-booking),
+  which has its own README and design notes (`docs/booking-system.md`). It
+  keeps the same `/bookings/...` paths on its own domain; when
+  `BOOKING_APP_URL` is set, `next.config.ts` redirects old `/bookings/...`
+  links on this dashboard there. The two apps share one Postgres database:
+  the booking app owns and migrates the booking tables (`customers`,
+  `containers`, `rate_packages`, `addons`, `resources`, `bookings`,
+  `booking_addons`), and this dashboard only reads `bookings` /
+  `booking_addons` (Booking Activity and the Slack digest). Those tables are
+  still created by this repo's `0001_baseline.sql` (applied migrations are
+  never edited), but every new booking schema change goes in the booking
+  app's `migrations/`. `src/lib/bookingConstants.ts` here only keeps the
+  module list and labels.
 - `src/auth.ts` configures Auth.js (NextAuth v5) with a Google provider; its
   `signIn` callback rejects any email not ending in `@spacehub.id`, with one
   deliberate carve-out: exact emails listed in the `EXTRA_ALLOWED_EMAILS` env
@@ -700,34 +503,23 @@ Deploy to Vercel and set these environment variables in the project settings
   generate with `openssl rand -base64 33`
 - `EXTRA_ALLOWED_EMAILS` (optional) — comma-separated exact emails to let in
   besides `@spacehub.id`, e.g. an external stakeholder's personal Gmail
+- `BOOKING_APP_URL` (optional) — the booking app's URL, so old `/bookings/...`
+  links redirect there
 
 Remember to add the deployed URL's `/api/auth/callback/google` as an
 authorized redirect URI in the Google Cloud OAuth client — Google will reject
 the login otherwise.
 
-### Staging the Bookings module separately from Production
+### Preview database
 
-The Bookings module (`/bookings`) uses the same Postgres connection as every
-other module here, so testing it against the live Production database would
-mix test bookings into real occupancy/cash-in data. This project connects a
-second Neon database, `spacehub-booking-staging`, for that:
-
-1. Don't merge a Bookings-module branch into `main` until it's verified —
-   Vercel's Git integration deploys every other branch as a **Preview
-   Deployment**, with its own URL, separate from Production.
-2. The `spacehub-booking-staging` Neon database is connected to this project
-   with the custom env var prefix `BOOKING_STAGING`, scoped to the
-   **Preview** environment only — so it generates `BOOKING_STAGING_DATABASE_URL`
-   (among others) without touching the original `DATABASE_URL`, which stays
-   scoped to Production and Preview from the original `spacehub-db`
-   connection. `getPool()` in `src/lib/db.ts` prefers
-   `BOOKING_STAGING_DATABASE_URL` when it's set, falling back to
-   `DATABASE_URL` otherwise — so Preview deployments automatically use the
-   staging database, Production is untouched, and no environment-variable
-   name ever collides.
-3. Once verified on the preview URL, merge to `main` as usual — Production
-   only ever sees `DATABASE_URL`, so nothing about the staging database
-   affects it.
+Preview deployments use the `spacehub-booking-staging` Neon database instead
+of production. It is connected to this project with the env var prefix
+`BOOKING_STAGING`, scoped to **Preview** only, so it adds
+`BOOKING_STAGING_DATABASE_URL` without touching `DATABASE_URL`.
+`getPool()` in `src/lib/db.ts` prefers it when set. It was set up for the
+booking tool when that lived here; it also keeps Preview builds of this
+dashboard from reading or migrating production data. The booking app
+connects the same staging database the same way.
 
 Historical comparisons only go back as far as the cron has been running —
 "vs yesterday" won't show a value until the day after this feature is live,

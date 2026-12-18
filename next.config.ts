@@ -8,7 +8,19 @@ const REGION_DATA_FILES = [
   "./node_modules/papaparse/**/*",
 ];
 
+// The booking tool moved to its own app (spacehub-booking) with the same
+// paths. Old /bookings bookmarks on this domain are sent there when
+// BOOKING_APP_URL is set (e.g. https://spacehub-booking.vercel.app).
+const BOOKING_APP_URL = process.env.BOOKING_APP_URL?.replace(/\/+$/, "");
+
 const nextConfig: NextConfig = {
+  async redirects() {
+    if (!BOOKING_APP_URL) return [];
+    return [
+      { source: "/bookings", destination: `${BOOKING_APP_URL}/bookings`, permanent: false },
+      { source: "/bookings/:path*", destination: `${BOOKING_APP_URL}/bookings/:path*`, permanent: false },
+    ];
+  },
   serverExternalPackages: ["idn-area-data"],
   outputFileTracingIncludes: {
     "/api/address-profile": REGION_DATA_FILES,
